@@ -3,6 +3,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
   Legend,
   Line,
   LineChart,
@@ -235,31 +236,45 @@ export function Block({ onOpenWeek }: { onOpenWeek: (n: number) => void }) {
       <ChartCard
         empty={hasFitness ? undefined : noFitness}
         title="Metres per heartbeat"
-        subtitle="Pace and heart rate together: the distance you covered for each heartbeat. Going up means you ran faster for the same effort. Hills, heat and longer runs also move it."
+        subtitle={`Pace and heart rate together: the distance you covered for each heartbeat. Going up means you ran faster for the same effort. The grey bars are how hilly the ${longOnly ? "long run" : "week"} was (metres climbed per km, right axis): hillier usually means lower. Heat and longer runs also move it.`}
       >
         {hasFitness && (
-          <LineChart data={rows} margin={MARGIN} onClick={clickWeek}>
+          <ComposedChart data={rows} margin={{ ...MARGIN, right: 0 }} onClick={clickWeek}>
             <CartesianGrid {...GRID} />
             <XAxis dataKey="week" {...AXIS} />
             <YAxis
+              yAxisId="beat"
               {...AXIS}
               width={36}
               tickFormatter={(v: number) => v.toFixed(2)}
               {...evenTicks(rows.map((r) => r.perBeat), 0.05, 0.01)}
             />
-            <Tooltip content={<WeekTip render={(r: Row) => {
+            <YAxis
+              yAxisId="climb"
+              orientation="right"
+              {...AXIS}
+              width={28}
+              tick={{ fontSize: 11, fill: "var(--color-muted)" }}
+              {...climbAxis(rows.map((r) => r.climbPerKm))}
+            />
+            <Tooltip cursor={{ fill: "var(--color-brand-soft)" }} content={<WeekTip render={(r: Row) => {
               const p = previous(r, "perBeat");
               const d = r.perBeat !== null && p ? r.perBeat - p.perBeat! : null;
               return [
                 [BRAND, r.perBeat === null ? "No heart rate" : `${r.perBeat.toFixed(2)} m`, "per heartbeat"],
                 ...(r.pace !== null ? [[null, `${paceMin(r.pace)} min/km`, "average pace"] as TipRow] : []),
                 ...(r.hr !== null ? [[null, `${Math.round(r.hr)} bpm`, "average HR"] as TipRow] : []),
+                ...(r.climbPerKm !== null ? [[PLANNED, `${r.climbPerKm.toFixed(1)} m/km`, "climbed"] as TipRow] : []),
                 ...(d !== null ? [[null, `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2)} m`, `than week ${p!.number}`] as TipRow] : []),
               ];
             }} />} />
-            {nowLine}
-            <Line dataKey="perBeat" stroke={BRAND} strokeWidth={2} connectNulls dot={<LineDot />} activeDot={<LineDot active />} isAnimationActive={false} />
-          </LineChart>
+            <Legend content={<Keys items={[[BRAND, "Metres per heartbeat"], [PLANNED, "Climb per km"]]} />} />
+            {current && (
+              <ReferenceLine yAxisId="beat" x={`W${current}`} stroke="var(--color-muted)" strokeDasharray="3 3" label={{ value: "Now", position: "top", fontSize: 11, fill: "var(--color-muted)" }} />
+            )}
+            <Bar yAxisId="climb" dataKey="climbPerKm" fill={PLANNED} fillOpacity={0.6} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+            <Line yAxisId="beat" dataKey="perBeat" stroke={BRAND} strokeWidth={2} connectNulls dot={<LineDot />} activeDot={<LineDot active />} isAnimationActive={false} />
+          </ComposedChart>
         )}
       </ChartCard>
 
@@ -381,11 +396,15 @@ const HR = "var(--color-bad)";
  * the coach's get_block_trends: pace is total time over total distance, heart rate is
  * weighted by each run's time. Runs without distance or time are left out. */
 function weekFitness(runs: BlockRun[]) {
-  let dist = 0, secs = 0, hrDist = 0, hrSecs = 0, beats = 0;
+  let dist = 0, secs = 0, hrDist = 0, hrSecs = 0, beats = 0, climbDist = 0, climb = 0;
   for (const r of runs) {
     if (!r.distance_km || !r.timer_time_s) continue;
     dist += r.distance_km;
     secs += r.timer_time_s;
+    if (r.ascent_m !== null) {
+      climbDist += r.distance_km;
+      climb += r.ascent_m;
+    }
     if (r.avg_hr) {
       hrDist += r.distance_km;
       hrSecs += r.timer_time_s;
@@ -396,6 +415,9 @@ function weekFitness(runs: BlockRun[]) {
     pace: dist ? secs / 60 / dist : null,
     hr: hrSecs ? (beats * 60) / hrSecs : null,
     perBeat: beats ? (hrDist * 1000) / beats : null,
+    /** Metres climbed per km over the runs with elevation: how hilly the week was,
+     * whatever its mileage. Not part of get_block_trends. */
+    climbPerKm: climbDist ? climb / climbDist : null,
   };
 }
 
@@ -408,6 +430,14 @@ function evenTicks(values: (number | null)[], step: number, pad: number) {
   const hi = Math.ceil((Math.max(...vs) + pad) / step);
   const ticks = Array.from({ length: hi - lo + 1 }, (_, i) => Number(((lo + i) * step).toFixed(4)));
   return { domain: [ticks[0], ticks[ticks.length - 1]], ticks, interval: 0 as const };
+}
+
+/** The climb axis: twice the hilliest week, rounded up to 10 m/km, so the bars stay in
+ * the lower half of the chart and the line on top stays readable. Ticks at 0, middle, top. */
+function climbAxis(values: (number | null)[]) {
+  const max = Math.max(0, ...values.filter((v): v is number => v !== null));
+  const top = Math.max(10, Math.ceil((max * 2) / 10) * 10);
+  return { domain: [0, top], ticks: [0, top / 2, top], interval: 0 as const };
 }
 
 /** Reason tags plus the start of the note; the full note is in the tooltip and the Week screen. */
