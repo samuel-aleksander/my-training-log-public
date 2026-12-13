@@ -150,7 +150,9 @@ export function ActivityDetail({
           </div>
         ) : (
           <p className="text-sm text-muted">
-            Set your real zones in Settings and recalculate to see this breakdown.
+            {d.source === "manual"
+              ? "Entered by hand: there is no heart-rate recording to place in zones."
+              : "Set your real zones in Settings and recalculate to see this breakdown."}
           </p>
         )}
       </section>

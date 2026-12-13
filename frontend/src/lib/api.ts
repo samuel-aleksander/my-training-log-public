@@ -34,6 +34,8 @@ export type Activity = {
   note: string | null;
   is_demo: boolean;
   auto_assigned: boolean;
+  /** "manual": entered by hand, no file, so no heart rate, zones, laps or climb. */
+  source: "file" | "manual";
   week_id: number | null;
   session_id: number | null;
 };
@@ -274,6 +276,18 @@ export const api = {
     return req<any>("/api/uploads/preview", { method: "POST", body: fd });
   },
   confirm: (body: unknown) => req<{ id: number }>("/api/activities/confirm", json(body)),
+  addManualRun: (body: {
+    date: string;
+    time: string | null;
+    distance_km: number;
+    duration_min: number | null;
+    week_number: number | null;
+    session_id: number | null;
+    is_extra: boolean;
+    extra_type: string | null;
+    rpe: number | null;
+    note: string | null;
+  }) => req<ListedActivity>("/api/activities/manual", json(body)),
   assign: (id: number, body: unknown) => req<Activity>(`/api/activities/${id}/assign`, json(body)),
   annotate: (id: number, body: { rpe?: number | null; note?: string | null }) =>
     req<Activity>(`/api/activities/${id}`, json(body, "PATCH")),

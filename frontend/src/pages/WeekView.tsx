@@ -17,7 +17,7 @@ import { ActivityDetail } from "../components/ActivityDetail";
 import { WeekNotes } from "../components/WeekNotes";
 import { AXIS, BRAND, ChartCard, GRID, Keys, PLANNED, TipBox, type TipRow } from "../components/chart";
 import { ZoneBar, ZoneLegend } from "../components/ZoneBar";
-import { AutoTag, Badge, Button, Card, ErrorBox, Stat } from "../components/ui";
+import { AutoTag, Badge, ManualTag, Button, Card, ErrorBox, Stat } from "../components/ui";
 
 export function WeekView({ initialWeek }: { initialWeek: number }) {
   const [number, setNumber] = useState(initialWeek);
@@ -110,7 +110,7 @@ export function WeekView({ initialWeek }: { initialWeek: number }) {
                 <div className="flex items-center gap-2">
                   <span className="font-semibold">{SESSION_NAMES[s.label]}</span>
                   <Badge status={s.status} />
-                  {s.activity?.auto_assigned && <AutoTag />}
+                  {s.activity?.source === "manual" ? <ManualTag /> : s.activity?.auto_assigned && <AutoTag />}
                 </div>
                 <p className="text-xs text-muted">
                   {s.activity && localDay(s.activity.start_time) !== s.planned_date ? (
@@ -175,7 +175,7 @@ export function WeekView({ initialWeek }: { initialWeek: number }) {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{e.extra_type || "Extra run"}</span>
                     <Badge status="extra" />
-                    {e.auto_assigned && <AutoTag />}
+                    {e.source === "manual" ? <ManualTag /> : e.auto_assigned && <AutoTag />}
                   </div>
                   <p className="text-xs text-muted">{formatDate(e.start_time)}</p>
                 </div>

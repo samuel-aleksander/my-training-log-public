@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS activities (
   parser_version      INTEGER NOT NULL DEFAULT 1,
   auto_assigned       INTEGER NOT NULL DEFAULT 0,  -- 1: placed by the folder import, not by you
   is_demo             INTEGER NOT NULL DEFAULT 0,
+  source              TEXT NOT NULL DEFAULT 'file',  -- 'file' (a .FIT) | 'manual' (entered by hand, no file)
   -- assignment
   week_id             INTEGER REFERENCES weeks(id),
   session_id          INTEGER REFERENCES sessions(id),

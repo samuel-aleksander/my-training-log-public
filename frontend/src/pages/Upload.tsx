@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type GarminSync, type Inbox, type ListedActivity, type Week } from "../lib/api";
 import { SESSION_NAMES, durationLabel, formatDate, formatDateTime, hms, km } from "../lib/format";
-import { AutoTag, Button, Card } from "../components/ui";
+import { AutoTag, Button, Card, ManualTag } from "../components/ui";
 
 const EXTRA_TYPES = ["Easy run", "Run with strides", "Long run", "Road race", "Other"];
 
@@ -94,6 +94,8 @@ export function Upload({ onImported }: { onImported: (weekNumber: number) => voi
         )}
         {done && <p className="mt-2 rounded-lg bg-good/10 px-3 py-2 text-sm text-good">{done}</p>}
       </Card>
+
+      <ManualRun weeks={weeks} onAdded={onImported} />
 
       {preview?.duplicate && (
         <Card className="p-4 text-sm">
@@ -244,6 +246,199 @@ export function Upload({ onImported }: { onImported: (weekNumber: number) => voi
   );
 }
 
+/** Today as YYYY-MM-DD in local time (toISOString would give the UTC day). */
+function localToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+const AUTO = "auto";
+
+/** A run with no file (the watch didn't save it): date and distance, the rest optional. */
+function ManualRun({ weeks, onAdded }: { weeks: Week[]; onAdded: (weekNumber: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [day, setDay] = useState(localToday());
+  const [time, setTime] = useState("");
+  const [distance, setDistance] = useState("");
+  const [duration, setDuration] = useState("");
+  const [choice, setChoice] = useState(AUTO);
+  const [extraType, setExtraType] = useState(EXTRA_TYPES[0]);
+  const [rpe, setRpe] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // The week comes from the date, as for an imported file.
+  const week = weeks.find((w) => w.start_date <= day && day <= w.end_date);
+  const km_ = Number(distance);
+  const valid = !!week && distance !== "" && km_ > 0 && day <= localToday();
+
+  async function save() {
+    if (!week) return;
+    setError(null);
+    setDone(null);
+    setSaving(true);
+    try {
+      const run = await api.addManualRun({
+        date: day,
+        time: time || null,
+        distance_km: km_,
+        duration_min: duration === "" ? null : Number(duration),
+        week_number: week.number,
+        session_id: choice === AUTO || choice === "extra" ? null : Number(choice),
+        is_extra: choice === "extra",
+        extra_type: choice === "extra" ? extraType : null,
+        rpe: rpe === "" ? null : Number(rpe),
+        note: note || null,
+      });
+      const where = run.is_extra ? "an extra run" : `session ${run.session_label}`;
+      setDone(`${km(run.distance_km)} added to week ${run.week_number} as ${where}.`);
+      setDistance("");
+      setDuration("");
+      setTime("");
+      setRpe("");
+      setNote("");
+      setChoice(AUTO);
+      onAdded(week.number);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card className="p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold">Add a run by hand</h2>
+          <p className="mt-1 text-sm text-muted">
+            For a run with no file, when the watch didn't save it. It counts in the week's distance, but has no heart
+            rate, zones or climb.
+          </p>
+        </div>
+        {!open && (
+          <Button variant="ghost" onClick={() => setOpen(true)}>
+            Add run
+          </Button>
+        )}
+      </div>
+
+      {open && (
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <label className="text-sm">
+              Date
+              <input
+                type="date"
+                value={day}
+                max={localToday()}
+                onChange={(e) => {
+                  setDay(e.target.value);
+                  setChoice(AUTO);
+                }}
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+              <span className="text-xs text-muted">{week ? `Week ${week.number}` : "Outside the plan's weeks"}</span>
+            </label>
+            <label className="text-sm">
+              Time of day (optional)
+              <input
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+            </label>
+            <label className="text-sm">
+              Distance (km)
+              <input
+                value={distance}
+                onChange={(e) => setDistance(e.target.value)}
+                inputMode="decimal"
+                placeholder="7.2"
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+            </label>
+            <label className="text-sm">
+              Duration in minutes (optional)
+              <input
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                inputMode="decimal"
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+              Session
+              <select
+                value={choice}
+                onChange={(e) => setChoice(e.target.value)}
+                disabled={!week}
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              >
+                <option value={AUTO}>Best fit by distance and day</option>
+                {week?.sessions.map((s) => (
+                  <option key={s.id} value={s.id} disabled={!!s.activity}>
+                    {SESSION_NAMES[s.label]} — {s.target_km} km{s.activity ? " (already assigned)" : ""}
+                  </option>
+                ))}
+                <option value="extra">Extra / unplanned run</option>
+              </select>
+            </label>
+            {choice === "extra" && (
+              <label className="text-sm">
+                Training type
+                <select
+                  value={extraType}
+                  onChange={(e) => setExtraType(e.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+                >
+                  {EXTRA_TYPES.map((t) => (
+                    <option key={t}>{t}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="text-sm">
+              Effort 0–10 (optional)
+              <input
+                value={rpe}
+                onChange={(e) => setRpe(e.target.value)}
+                inputMode="numeric"
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+            </label>
+            <label className="text-sm sm:col-span-2">
+              Note (optional)
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-line px-2 py-2"
+              />
+            </label>
+          </div>
+
+          <div className="flex gap-2">
+            <Button disabled={!valid || saving} onClick={save}>
+              {saving ? "Saving…" : "Save run"}
+            </Button>
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && <p className="mt-2 whitespace-pre-wrap rounded-lg bg-bad/10 px-3 py-2 text-sm text-bad">{error}</p>}
+      {done && <p className="mt-2 rounded-lg bg-good/10 px-3 py-2 text-sm text-good">{done}</p>}
+    </Card>
+  );
+}
+
 function Pair({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div>
@@ -279,7 +474,7 @@ function Reassign({ weeks, onChanged }: { weeks: Week[]; onChanged: () => void }
               <div className="min-w-[200px] flex-1">
                 <div className="flex items-center gap-2 font-medium">
                   {a.original_filename}
-                  {a.auto_assigned && <AutoTag />}
+                  {a.source === "manual" ? <ManualTag /> : a.auto_assigned && <AutoTag />}
                 </div>
                 <div className="text-xs text-muted">
                   {formatDateTime(a.start_time)} · {km(a.distance_km)} · week {a.week_number ?? "—"},{" "}

@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone, date
 from pathlib import Path
@@ -85,6 +86,7 @@ def activity_dict(a: sqlite3.Row) -> dict:
         "note": a["note"],
         "is_demo": bool(a["is_demo"]),
         "auto_assigned": bool(a["auto_assigned"]),
+        "source": a["source"],
         "week_id": a["week_id"],
         "session_id": a["session_id"],
     }
@@ -200,7 +202,8 @@ def reparse_outdated(conn) -> int:
     elevation); start time, assignment, notes and zones are left as they are.
     """
     rows = conn.execute(
-        "SELECT id, stored_path FROM activities WHERE parser_version < ?", (PARSER_VERSION,)
+        "SELECT id, stored_path FROM activities WHERE parser_version < ? AND source = 'file'",
+        (PARSER_VERSION,),
     ).fetchall()
     updated = 0
     for a in rows:
@@ -255,8 +258,11 @@ def week_detail(conn, week: sqlite3.Row, wp: dict) -> dict:
     # Heart rate: average weighted by each run's duration, over runs that have one.
     with_hr = [r for r in runs if r["avg_hr"] and r["timer_time_s"]]
     hr_time = sum(r["timer_time_s"] for r in with_hr)
-    km_total = sum(r["distance_km"] or 0 for r in runs)
-    time_total = sum(r["timer_time_s"] or 0 for r in runs)
+    # Pace: total time over total distance, over runs that have both (a run entered by
+    # hand may have no time), the same as the Block screen and the coach's trends.
+    timed = [r for r in runs if r["distance_km"] and r["timer_time_s"]]
+    km_total = sum(r["distance_km"] for r in timed)
+    time_total = sum(r["timer_time_s"] for r in timed)
     climbs = [r["ascent_m"] for r in runs if r["ascent_m"] is not None]
 
     zone_names = [z.name for z in get_zones(conn)]
@@ -483,7 +489,10 @@ def recompute_zones(conn, activity_id: int) -> dict | None:
     zs = get_zones(conn)
     conn.execute("DELETE FROM zone_results WHERE activity_id=?", (activity_id,))
     conn.execute("DELETE FROM zone_runs WHERE activity_id=?", (activity_id,))
-    if not zs:
+    manual = conn.execute(
+        "SELECT 1 FROM activities WHERE id=? AND source='manual'", (activity_id,)
+    ).fetchone()
+    if not zs or manual:  # a run entered by hand has no heart-rate samples to place in zones
         conn.commit()
         return None
     samples = [dict(r) for r in conn.execute(
@@ -802,6 +811,116 @@ def confirm_upload(payload: dict = Body(...)):
     return {"id": aid}
 
 
+MAX_MANUAL_KM = 100
+MAX_MANUAL_MIN = 600
+
+
+def _number(payload: dict, key: str, label: str, upper: float, required: bool) -> float | None:
+    raw = payload.get(key)
+    if raw is None or raw == "":
+        if required:
+            raise HTTPException(400, f"{label} is required.")
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{label} must be a number.") from None
+    if not 0 < value <= upper:
+        raise HTTPException(400, f"{label} must be above 0 and at most {upper:g}.")
+    return value
+
+
+@app.post("/api/activities/manual")
+def add_manual_run(payload: dict = Body(...)):
+    """Log a run that has no file (the watch didn't save it): date and distance, optionally
+    time of day, duration, effort and note. It counts in the week's km like any run, but has
+    no heart rate, zones, laps or climb.
+
+    week_number defaults to the run date's week. Give session_id, or is_extra; with
+    neither, the run goes where an imported file would (the free session that best fits
+    its distance and day, else an extra run).
+    """
+    conn = get_conn()
+    try:
+        day = date.fromisoformat(str(payload.get("date") or ""))
+    except ValueError:
+        raise HTTPException(400, "Give the run's date as YYYY-MM-DD.") from None
+    if day > date.today():
+        raise HTTPException(400, "That date is in the future.")
+    try:
+        clock = datetime.strptime(payload.get("time") or "12:00", "%H:%M").time()
+    except ValueError:
+        raise HTTPException(400, "Give the time of day as HH:MM.") from None
+    km_ = _number(payload, "distance_km", "Distance", MAX_MANUAL_KM, required=True)
+    minutes = _number(payload, "duration_min", "Duration", MAX_MANUAL_MIN, required=False)
+    rpe = payload.get("rpe")
+    if rpe is not None and (not isinstance(rpe, int) or isinstance(rpe, bool) or not 0 <= rpe <= 10):
+        raise HTTPException(400, "Effort must be a whole number from 0 to 10.")
+    note = (payload.get("note") or "").strip() or None
+    if note and len(note) > MAX_NOTE_CHARS:
+        raise HTTPException(400, f"The note is limited to {MAX_NOTE_CHARS} characters.")
+
+    if payload.get("week_number") is not None:
+        week = conn.execute("SELECT * FROM weeks WHERE number=?", (payload["week_number"],)).fetchone()
+    else:
+        week = week_for_date(conn, day.isoformat())
+    if not week:
+        raise HTTPException(400, "That date is outside the plan's weeks: pick a week.")
+
+    is_extra = bool(payload.get("is_extra"))
+    session_id = payload.get("session_id")
+    auto = not is_extra and session_id is None
+    if auto:
+        s = suggest_session(free_sessions(conn, week["id"]), day, km_)
+        session_id = s["id"] if s else None
+        is_extra = s is None
+    elif not is_extra:
+        if not conn.execute("SELECT 1 FROM sessions WHERE id=? AND week_id=?",
+                            (session_id, week["id"])).fetchone():
+            raise HTTPException(400, "Select a session from that week.")
+        if conn.execute("SELECT 1 FROM activities WHERE session_id=?", (session_id,)).fetchone():
+            raise HTTPException(409, "That session already has a run assigned.")
+
+    start = datetime.combine(day, clock).astimezone().astimezone(timezone.utc)  # local time of day
+    seconds = minutes * 60 if minutes is not None else None
+    cur = conn.execute(
+        """INSERT INTO activities
+           (file_hash, original_filename, stored_path, start_time, distance_m, timer_time_s,
+            elapsed_time_s, duration_source, has_hr, sport, parser_version, auto_assigned,
+            source, week_id, session_id, is_extra, extra_type, rpe, note, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            f"manual:{uuid.uuid4().hex}",  # no file: a unique placeholder, never a real hash
+            "Entered by hand",
+            "",
+            start.isoformat(),
+            km_ * 1000,
+            seconds,
+            seconds,
+            "manual",
+            0,
+            "running",
+            PARSER_VERSION,
+            int(auto),
+            "manual",
+            week["id"],
+            None if is_extra else session_id,
+            int(is_extra),
+            (payload.get("extra_type") or "Extra run") if is_extra else None,
+            rpe,
+            note,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    conn.commit()
+    row = conn.execute(
+        """SELECT a.*, s.label AS session_label FROM activities a
+           LEFT JOIN sessions s ON s.id = a.session_id WHERE a.id=?""",
+        (cur.lastrowid,),
+    ).fetchone()
+    return {**activity_dict(row), "week_number": week["number"], "session_label": row["session_label"]}
+
+
 @app.get("/api/activities")
 def list_activities():
     conn = get_conn()
@@ -907,9 +1026,10 @@ def delete_activity(activity_id: int, confirm: bool = False):
     conn.execute("DELETE FROM zone_runs WHERE activity_id=?", (activity_id,))
     conn.execute("DELETE FROM activities WHERE id=?", (activity_id,))
     conn.commit()
-    p = Path(a["stored_path"])
-    if p.exists():
-        p.unlink()
+    if a["source"] == "file":  # a run entered by hand has no original file
+        p = Path(a["stored_path"])
+        if p.exists():
+            p.unlink()
     return {"deleted": activity_id, "plan_untouched": True}
 
 

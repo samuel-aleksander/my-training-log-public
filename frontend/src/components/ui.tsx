@@ -69,6 +69,17 @@ export function AutoTag() {
   );
 }
 
+export function ManualTag() {
+  return (
+    <span
+      title="Entered by hand, with no file: it counts in the week's distance but has no heart rate, zones or climb."
+      className="rounded-full border border-line px-2 py-0.5 text-[11px] font-medium text-muted"
+    >
+      by hand
+    </span>
+  );
+}
+
 export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="rounded-xl border border-bad/40 bg-bad/10 p-4 text-sm text-bad">

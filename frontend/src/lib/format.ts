@@ -61,6 +61,7 @@ export const durationLabel: Record<string, string> = {
   timer: "Activity time (timer)",
   fallback_samples: "Estimated from the samples (no timer in the file)",
   fallback_elapsed: "Elapsed time (no timer in the file)",
+  manual: "Entered by hand",
 };
 
 export const SESSION_NAMES: Record<string, string> = {
